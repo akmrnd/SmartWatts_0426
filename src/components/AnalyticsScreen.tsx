@@ -2,12 +2,11 @@ import { useState, useEffect, useMemo } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { Progress } from './ui/progress';
 import { Badge } from './ui/badge';
-import { Button } from './ui/button';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, Cell, ComposedChart, Line, ReferenceLine, PieChart, Pie
 } from 'recharts';
 import { 
-  Loader2, AlertCircle, X, Zap, Lightbulb, Leaf, Info, ZapOff, PieChart as PieChartIcon, Trophy, Tv, SlidersHorizontal, TrendingUp, TrendingDown, Minus, Activity
+  Loader2, Zap, Lightbulb, Leaf, Info, ZapOff, PieChart as PieChartIcon, Trophy, Tv, SlidersHorizontal, TrendingUp, TrendingDown, Minus, Activity
 } from 'lucide-react';
 import { auth, db } from '../utils/firebase/firebase-init';
 import { onAuthStateChanged, User } from 'firebase/auth';
@@ -30,31 +29,53 @@ const COMMON_APPLIANCES = [
   { name: "Rice Cooker", watts: 400 }
 ];
 
-interface UserProfile { budget?: number; kwh_rate?: number; }
+interface UserProfile { 
+  budget?: number; 
+  kwh_rate?: number;
+  billing_history?: { month: number; kwh: number }[];
+}
 interface MainlineReading { energy?: number; power?: number; timestamp: any; }
 interface ApplianceData { id: string; name: string; energy?: number; power?: number; }
-interface DailyDataPoint { time: string; rawDate: Date; power: number; energy: number; cost: number; trend?: number; }
+interface DailyDataPoint { time: string; rawDate: Date; power: number; energy: number; lastYearEnergy?: number; cost: number; trend?: number; }
 
 function calculateBill(energyKWh: number, ratePerKWh: number): number { return energyKWh * ratePerKWh; }
 
-const formatToPhTime = (date: Date, period: 'day' | 'week' | 'month') => {
-  if (period === 'day') return date.toLocaleTimeString('en-US', { hour: 'numeric', hour12: true, timeZone: 'Asia/Manila' });
+const formatToPhTime = (date: Date, period: 'week' | 'month' | 'year') => {
+  if (period === 'year') return date.toLocaleDateString('en-US', { month: 'short', timeZone: 'Asia/Manila' });
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'Asia/Manila' });
 };
 
+// --- FIXED CONTINUOUS LINEAR REGRESSION ---
 function applyLinearRegression(data: DailyDataPoint[], key: 'energy' | 'power'): DailyDataPoint[] {
-  const n = data.length;
-  if (n <= 1) return data;
   let sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
-  data.forEach((point, i) => { const y = point[key] || 0; sumX += i; sumY += y; sumXY += i * y; sumXX += i * i; });
-  const denominator = (n * sumXX - sumX * sumX);
-  if (denominator === 0) return data.map(p => ({ ...p, trend: 0 }));
-  const m = (n * sumXY - sumX * sumY) / denominator;
-  const b = (sumY - m * sumX) / n;
-  return data.map((point, i) => ({ ...point, trend: Math.max(0, parseFloat((m * i + b).toFixed(3))) }));
+  let count = 0;
+
+  data.forEach((point, index) => { 
+    if (point[key] > 0) {
+      const y = point[key];
+      sumX += index; 
+      sumY += y; 
+      sumXY += index * y; 
+      sumXX += index * index; 
+      count++;
+    }
+  });
+
+  if (count <= 1) return data.map(p => ({ ...p, trend: undefined }));
+  
+  const denominator = (count * sumXX - sumX * sumX);
+  if (denominator === 0) return data.map(p => ({ ...p, trend: undefined }));
+  
+  const m = (count * sumXY - sumX * sumY) / denominator;
+  const b = (sumY - m * sumX) / count;
+  
+  return data.map((point, index) => {
+    const trendValue = m * index + b;
+    return { ...point, trend: Math.max(0, parseFloat(trendValue.toFixed(3))) };
+  });
 }
 
-// ── Design tokens mirroring WelcomeScreen / DashboardScreen ──
+// ── Glass Design Tokens ──
 const lightFrostStyle: React.CSSProperties = {
   background: 'rgba(255, 255, 255, 0.75)',
   backdropFilter: 'blur(12px)',
@@ -67,27 +88,34 @@ const lightFrostStyle: React.CSSProperties = {
 
 const CustomChartTooltip = ({ active, payload, label }: any) => {
   if (active && payload && payload.length) {
-    const data = payload[0].payload;
+    const currentData = payload.find((p: any) => p.dataKey === 'energy')?.payload;
+    const cost = currentData ? currentData.cost : 0;
+
     return (
       <div className="p-3 rounded-xl shadow-xl text-xs min-w-[150px]"
         style={{ background: 'rgba(255,255,255,0.97)', border: '1px solid rgba(0,156,209,0.15)' }}>
         <p className="font-bold text-[#1e3a8a] mb-2 border-b pb-1" style={{ borderColor: 'rgba(0,156,209,0.1)' }}>{label}</p>
-        {payload.map((p: any, i: number) => (
-          <div key={i} className="flex items-center justify-between gap-4 mb-1">
-            <div className="flex items-center gap-1.5">
-              <div className="w-2 h-2 rounded-full" style={{ backgroundColor: p.color }} />
-              <span className="text-[#212529]/60 font-medium">{p.name}:</span>
+        {payload.map((p: any, i: number) => {
+          if (p.name === "Trend") return null;
+          return (
+            <div key={i} className="flex items-center justify-between gap-4 mb-1.5">
+              <div className="flex items-center gap-1.5">
+                <div className="w-2 h-2 rounded-full" style={{ backgroundColor: p.color }} />
+                <span className="text-[#212529]/60 font-medium">{p.name}:</span>
+              </div>
+              <span className="font-bold text-[#212529]">
+                {p.value} {p.name.includes('Power') ? 'W' : 'kWh'}
+              </span>
             </div>
-            <span className="font-bold text-[#212529]">
-              {p.value} {p.name.includes('Power') ? 'W' : p.name.includes('Energy') ? 'kWh' : ''}
-            </span>
+          )
+        })}
+        {cost > 0 && (
+          <div className="mt-2 pt-2 border-t -mx-3 -mb-3 p-3 rounded-b-xl flex items-center justify-between"
+            style={{ borderColor: 'rgba(0,156,209,0.1)', background: 'rgba(121,227,129,0.1)' }}>
+            <span className="font-bold" style={{ color: '#79e381' }}>This Year Cost:</span>
+            <span className="font-black text-sm" style={{ color: '#009CD1' }}>₱{cost.toFixed(2)}</span>
           </div>
-        ))}
-        <div className="mt-2 pt-2 border-t -mx-3 -mb-3 p-3 rounded-b-xl flex items-center justify-between"
-          style={{ borderColor: 'rgba(0,156,209,0.1)', background: 'rgba(121,227,129,0.1)' }}>
-          <span className="font-bold" style={{ color: '#79e381' }}>Est. Cost:</span>
-          <span className="font-black text-sm" style={{ color: '#009CD1' }}>₱{data.cost?.toFixed(2) || '0.00'}</span>
-        </div>
+        )}
       </div>
     );
   }
@@ -106,12 +134,11 @@ const getPhEquivalents = (savings: number) => {
 
 export function AnalyticsScreen() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [period, setPeriod] = useState<'day' | 'week' | 'month'>('week');
+  const [period, setPeriod] = useState<'week' | 'month' | 'year'>('week');
   const [rawReadings, setRawReadings] = useState<MainlineReading[]>([]);
   const [appliances, setAppliances] = useState<ApplianceData[]>([]);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(false);
-  const [showBanner, setShowBanner] = useState(() => localStorage.getItem('hideSmartWattsBanner') !== 'true');
 
   const [selectedAppIndex, setSelectedAppIndex] = useState(0);
   const [appReductionHrs, setAppReductionHrs] = useState(0);
@@ -124,7 +151,14 @@ export function AnalyticsScreen() {
   useEffect(() => {
     if (!currentUser) return;
     const unsub = onSnapshot(doc(db, 'users', currentUser.uid), (docSnap) => {
-      if (docSnap.exists()) setProfile({ budget: docSnap.data().budget || 2000, kwh_rate: docSnap.data().kwh_rate });
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        setProfile({ 
+          budget: data.budget || 2000, 
+          kwh_rate: data.kwh_rate,
+          billing_history: data.billing_history || []
+        });
+      }
     });
     const qApp = query(collection(db, 'users', currentUser.uid, 'appliances'));
     const unsubApp = onSnapshot(qApp, (snapshot) => {
@@ -136,7 +170,7 @@ export function AnalyticsScreen() {
   useEffect(() => {
     if (!currentUser) return;
     setLoading(true);
-    let days = period === 'week' ? 7 : period === 'month' ? 30 : 1;
+    let days = period === 'week' ? 7 : period === 'month' ? 30 : 730; 
     const startDate = new Date(); startDate.setDate(startDate.getDate() - days); startDate.setHours(0, 0, 0, 0);
     const q = query(collection(db, 'users', currentUser.uid, 'mainline_readings'), where('timestamp', '>=', startDate), orderBy('timestamp', 'asc'));
     const unsub = onSnapshot(q, (snapshot) => {
@@ -146,7 +180,7 @@ export function AnalyticsScreen() {
     return () => unsub();
   }, [currentUser, period]);
 
-  const { chartData, summary, insights, applianceDistribution, actualSpanInDays } = useMemo(() => {
+  const { chartData, summary, insights, applianceDistribution, actualSpanInDays, historicalAvg } = useMemo(() => {
     const dailyMap = new Map<string, { readings: MainlineReading[], dateObj: Date }>();
     let tou = { Morning: 0, Afternoon: 0, Evening: 0, Night: 0 };
     let lowestNightPower = Infinity;
@@ -156,14 +190,24 @@ export function AnalyticsScreen() {
       if (reading.energy === undefined || !reading.timestamp) continue;
       const date = reading.timestamp.toDate ? reading.timestamp.toDate() : new Date(reading.timestamp);
       const pwr = reading.power || 0;
-      if (pwr > peakDemand) peakDemand = pwr;
-      const hour = date.getHours();
-      if (hour >= 6 && hour < 12) tou.Morning += pwr;
-      else if (hour >= 12 && hour < 18) tou.Afternoon += pwr;
-      else if (hour >= 18 && hour < 24) tou.Evening += pwr;
-      else { tou.Night += pwr; if (pwr > 0 && pwr < lowestNightPower) lowestNightPower = pwr; }
+      
+      const daysOld = (new Date().getTime() - date.getTime()) / (1000 * 3600 * 24);
+      if (daysOld <= (period === 'week' ? 7 : period === 'month' ? 30 : 365)) {
+        if (pwr > peakDemand) peakDemand = pwr;
+        const hour = date.getHours();
+        if (hour >= 6 && hour < 12) tou.Morning += pwr;
+        else if (hour >= 12 && hour < 18) tou.Afternoon += pwr;
+        else if (hour >= 18 && hour < 24) tou.Evening += pwr;
+        else { tou.Night += pwr; if (pwr > 0 && pwr < lowestNightPower) lowestNightPower = pwr; }
+      }
+      
       const d = new Date(date);
-      if (period === 'day') d.setMinutes(0, 0, 0); else d.setHours(0, 0, 0, 0);
+      if (period === 'year') {
+        d.setDate(1); d.setHours(0, 0, 0, 0); 
+      } else {
+        d.setHours(0, 0, 0, 0); 
+      }
+      
       const key = d.toISOString();
       if (!dailyMap.has(key)) dailyMap.set(key, { readings: [], dateObj: d });
       dailyMap.get(key)!.readings.push(reading);
@@ -172,11 +216,37 @@ export function AnalyticsScreen() {
     let processedData: DailyDataPoint[] = [];
     let totalKwh = 0;
     const now = new Date();
+    let histAvg = 0;
 
-    if (period === 'day') {
-      for (let i = 0; i < 24; i++) {
-        const d = new Date(now); d.setHours(i, 0, 0, 0);
-        processedData.push({ time: formatToPhTime(d, 'day'), rawDate: d, power: 0, energy: 0, cost: 0 });
+    if (period === 'year') {
+      for (let i = 5; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        processedData.push({ time: formatToPhTime(d, 'year'), rawDate: d, power: 0, energy: 0, lastYearEnergy: 0, cost: 0 });
+      }
+
+      if (profile?.billing_history && profile.billing_history.length > 0) {
+        let sumHist = 0;
+        let countHist = 0;
+        profile.billing_history.forEach(hist => {
+          const histDate = new Date(now.getFullYear(), now.getMonth() + hist.month, 1);
+          const timeStr = formatToPhTime(histDate, 'year');
+          const match = processedData.find(p => p.time === timeStr);
+          if (match) {
+            if (histDate.getFullYear() === match.rawDate.getFullYear()) {
+              if (match.energy === 0) {
+                match.energy = hist.kwh;
+                match.cost = calculateBill(hist.kwh, effectiveRate);
+              }
+            } else if (histDate.getFullYear() === match.rawDate.getFullYear() - 1) {
+              if (!match.lastYearEnergy || match.lastYearEnergy === 0) {
+                match.lastYearEnergy = hist.kwh;
+              }
+            }
+          }
+          sumHist += hist.kwh;
+          countHist++;
+        });
+        histAvg = countHist > 0 ? sumHist / countHist : 0;
       }
     } else {
       const daysCount = period === 'week' ? 7 : 30;
@@ -192,19 +262,45 @@ export function AnalyticsScreen() {
       const powerSum = readings.reduce((sum, r) => sum + (r.power || 0), 0);
       const avgPower = parseFloat((powerSum / readings.length).toFixed(2));
       const energy = parseFloat(kwh.toFixed(3));
-      const cost = calculateBill(kwh, effectiveRate);
-      totalKwh += kwh;
-      const targetTimeStr = formatToPhTime(dateObj, period);
-      const matchIndex = processedData.findIndex(p => p.time === targetTimeStr);
-      if (matchIndex !== -1) { processedData[matchIndex].power = avgPower; processedData[matchIndex].energy = energy; processedData[matchIndex].cost = cost; }
+      
+      if (period === 'year') {
+         const matchCurrent = processedData.find(p => p.rawDate.getFullYear() === dateObj.getFullYear() && p.rawDate.getMonth() === dateObj.getMonth());
+         if (matchCurrent) {
+            matchCurrent.energy = Math.max(matchCurrent.energy, energy);
+            matchCurrent.cost = calculateBill(matchCurrent.energy, effectiveRate);
+            totalKwh += kwh;
+         } else {
+            const matchLastYear = processedData.find(p => p.rawDate.getFullYear() - 1 === dateObj.getFullYear() && p.rawDate.getMonth() === dateObj.getMonth());
+            if (matchLastYear) {
+                matchLastYear.lastYearEnergy = Math.max(matchLastYear.lastYearEnergy || 0, energy);
+            }
+         }
+      } else {
+         const targetTimeStr = formatToPhTime(dateObj, period);
+         const matchIndex = processedData.findIndex(p => p.time === targetTimeStr);
+         if (matchIndex !== -1) {
+             processedData[matchIndex].energy = energy;
+             processedData[matchIndex].power = avgPower;
+             processedData[matchIndex].cost = calculateBill(energy, effectiveRate);
+             totalKwh += kwh;
+         }
+      }
     });
 
     processedData.sort((a, b) => a.rawDate.getTime() - b.rawDate.getTime());
-    processedData = applyLinearRegression(processedData, period === 'day' ? 'power' : 'energy');
+    processedData = applyLinearRegression(processedData, 'energy');
 
-    let dataSpanDays = period === 'day' ? 1 : period === 'week' ? 7 : 30;
+    let dataSpanDays = period === 'week' ? 7 : period === 'month' ? 30 : 365;
     if (rawReadings.length > 1 && rawReadings[rawReadings.length - 1].timestamp.toDate && rawReadings[0].timestamp.toDate) {
-      dataSpanDays = Math.max(1, (rawReadings[rawReadings.length - 1].timestamp.toDate().getTime() - rawReadings[0].timestamp.toDate().getTime()) / (1000 * 3600 * 24));
+      const currentReadings = rawReadings.filter(r => {
+         const rDate = r.timestamp.toDate ? r.timestamp.toDate() : new Date(r.timestamp);
+         return (now.getTime() - rDate.getTime()) / (1000 * 3600 * 24) <= dataSpanDays;
+      });
+      if (currentReadings.length > 1) {
+         const oldest = currentReadings[0].timestamp.toDate ? currentReadings[0].timestamp.toDate() : new Date(currentReadings[0].timestamp);
+         const newest = currentReadings[currentReadings.length - 1].timestamp.toDate ? currentReadings[currentReadings.length - 1].timestamp.toDate() : new Date(currentReadings[currentReadings.length - 1].timestamp);
+         dataSpanDays = Math.max(1, (newest.getTime() - oldest.getTime()) / (1000 * 3600 * 24));
+      }
     }
 
     const totalTouPower = tou.Morning + tou.Afternoon + tou.Evening + tou.Night;
@@ -232,46 +328,82 @@ export function AnalyticsScreen() {
       else standbyRec = "Excellent job! Your baseline standby consumption is very low, optimizing your overall savings.";
     }
 
-    return { chartData: processedData, summary: { totalKwh, totalCost: calculateBill(totalKwh, effectiveRate), peakDemand }, insights: { highestPeriod, standbyCost, behaviorTip, standbyRec }, applianceDistribution: dist, actualSpanInDays: dataSpanDays };
-  }, [rawReadings, period, appliances, effectiveRate]);
+    return { 
+      chartData: processedData, 
+      summary: { totalKwh, totalCost: calculateBill(totalKwh, effectiveRate), peakDemand }, 
+      insights: { highestPeriod, standbyCost, behaviorTip, standbyRec }, 
+      applianceDistribution: dist, 
+      actualSpanInDays: dataSpanDays,
+      historicalAvg: histAvg 
+    };
+  }, [rawReadings, period, appliances, effectiveRate, profile]);
 
   const budget = profile?.budget || 2000;
-  const periodMultiplier = period === 'day' ? 1 : period === 'week' ? 7 : 30;
-  const selectedPeriodBudget = period === 'day' ? budget / 30 : period === 'week' ? (budget / 30) * 7 : budget;
+  const periodMultiplier = period === 'week' ? 7 : period === 'month' ? 30 : 365;
+  const selectedPeriodBudget = period === 'week' ? (budget / 30) * 7 : period === 'month' ? budget : budget * 12;
   const projectedPeriodBill = calculateBill((summary.totalKwh / actualSpanInDays) * periodMultiplier, effectiveRate);
   const rawBudgetPercent = selectedPeriodBudget > 0 ? (projectedPeriodBill / selectedPeriodBudget) * 100 : 0;
   const budgetPercentCapped = Math.min(rawBudgetPercent, 100);
   const currentDailyAvgKWh = summary.totalKwh / actualSpanInDays;
   const targetDailyAvgKWh = budget / effectiveRate / 30;
   const isOverPace = currentDailyAvgKWh > targetDailyAvgKWh && summary.totalKwh > 0;
-  const forecastTitle = period === 'day' ? "Today's Budget Forecast" : period === 'week' ? "7-Day Budget Forecast" : "30-Day Budget Forecast";
-  const dailyBudgetTargetKWh = budget / effectiveRate / 30;
-  const chartTargetReference = period === 'day' ? dailyBudgetTargetKWh / 24 : dailyBudgetTargetKWh;
+  
+  const forecastTitle = period === 'week' ? "7-Day Budget Forecast" : period === 'month' ? "30-Day Budget Forecast" : "Yearly Budget Forecast";
+  const chartTargetReference = period === 'year' ? budget / effectiveRate : budget / effectiveRate / 30;
 
-  // ── SmartWatts-branded theme (mirrors DashboardScreen exactly) ──
+  // ── Theme Provider ──
   const getTheme = () => {
-    if (summary.totalKwh === 0) return { label: "Awaiting Data", softBg: "bg-slate-100", iconColor: "text-slate-400", gradientStyle: { background: 'linear-gradient(135deg, #94a3b8, #64748b)' } as React.CSSProperties };
-    if (rawBudgetPercent >= 100) return { label: "Over Limit", softBg: "bg-[#E11D48]/10", iconColor: "text-[#E11D48]", gradientStyle: { background: 'linear-gradient(135deg, #E11D48, #881337)' } as React.CSSProperties };
-    if (rawBudgetPercent >= 80) return { label: "Near Limit", softBg: "bg-[#F59E0B]/10", iconColor: "text-[#F59E0B]", gradientStyle: { background: 'linear-gradient(135deg, #F59E0B, #B45309)' } as React.CSSProperties };
-    return { label: "Good", softBg: "bg-[#79e381]/10", iconColor: "text-[#009CD1]", gradientStyle: { background: 'linear-gradient(135deg, #009CD1 0%, #79e381 100%)' } as React.CSSProperties };
+    if (summary.totalKwh === 0) return { label: "Awaiting Data", softBg: "rgba(100,116,139,0.1)", iconColor: "#64748b", gradientStyle: { background: 'linear-gradient(135deg, #94a3b8, #64748b)' } as React.CSSProperties };
+    if (rawBudgetPercent >= 100) return { label: "Over Limit", softBg: "rgba(225,29,72,0.1)", iconColor: "#E11D48", gradientStyle: { background: 'linear-gradient(135deg, #E11D48, #881337)' } as React.CSSProperties };
+    if (rawBudgetPercent >= 80) return { label: "Near Limit", softBg: "rgba(245,158,11,0.1)", iconColor: "#F59E0B", gradientStyle: { background: 'linear-gradient(135deg, #F59E0B, #B45309)' } as React.CSSProperties };
+    return { label: "Good", softBg: "rgba(121,227,129,0.15)", iconColor: "#009CD1", gradientStyle: { background: 'linear-gradient(135deg, #009CD1 0%, #79e381 100%)' } as React.CSSProperties };
   };
   const theme = getTheme();
 
   const getChartInsight = () => {
-    if (summary.totalKwh === 0) return { icon: Info, color: "text-[#009CD1]", bg: "bg-[#009CD1]/5 border-[#009CD1]/15", title: "Waiting for Data", text: "No data yet. Make sure your SmartWatts hardware is plugged in and connected." };
-    const validData = chartData.filter(d => (period === 'day' ? d.power : d.energy) > 0);
-    if (validData.length < 4) return { icon: Info, color: "text-[#009CD1]", bg: "bg-[#009CD1]/5 border-[#009CD1]/15", title: "Gathering Data", text: "We are still learning your habits. Check back in a few days for accurate predictions." };
+    if (summary.totalKwh === 0 && period !== 'year') return { icon: Info, color: "#009CD1", bg: "rgba(0,156,209,0.05)", borderColor: "rgba(0,156,209,0.15)", title: "Waiting for Data", text: "No data yet. Make sure your SmartWatts hardware is plugged in and connected." };
+    
+    const validData = chartData.filter(d => d.energy > 0);
+    
+    // --- SPECIAL YEAR-OVER-YEAR INSIGHT ---
+    if (period === 'year' && historicalAvg > 0) {
+       const currentMonthData = chartData[chartData.length - 1];
+       const thisMonthProjected = currentMonthData.energy > 0 ? (currentMonthData.energy / new Date().getDate()) * 30 : 0;
+       const referenceLastYear = currentMonthData.lastYearEnergy || historicalAvg;
+
+       if (isNaN(thisMonthProjected) || thisMonthProjected === 0 || referenceLastYear === 0) {
+         return { icon: Info, color: "#009CD1", bg: "rgba(0,156,209,0.05)", borderColor: "rgba(0,156,209,0.15)", title: "Historical Baseline Set", text: `Your past Meralco bills averaged ${historicalAvg.toFixed(1)} kWh. We are gathering fresh data this month to compare.` };
+       }
+
+       const percentDiff = ((thisMonthProjected - referenceLastYear) / referenceLastYear) * 100;
+       const costDiff = Math.abs((thisMonthProjected - referenceLastYear) * effectiveRate);
+
+       if (percentDiff > 5) {
+         return { icon: TrendingUp, color: "#F59E0B", bg: "rgba(245,158,11,0.05)", borderColor: "rgba(245,158,11,0.15)", title: "Usage is Higher than Last Year", text: `You are projected to use ${percentDiff.toFixed(0)}% more electricity this month compared to this time last year. That's about ₱${costDiff.toFixed(0)} extra.` };
+       } else if (percentDiff < -5) {
+         return { icon: TrendingDown, color: "#79e381", bg: "rgba(121,227,129,0.1)", borderColor: "rgba(121,227,129,0.2)", title: "Better than Last Year!", text: `Great news! Compared to this time last year, you are on track to use ${Math.abs(percentDiff).toFixed(0)}% less energy this month, saving roughly ₱${costDiff.toFixed(0)}.` };
+       } else {
+         return { icon: Minus, color: "#009CD1", bg: "rgba(0,156,209,0.05)", borderColor: "rgba(0,156,209,0.15)", title: "Usage is Consistent", text: `Your current electricity usage is perfectly aligned with what you consumed this time last year.` };
+       }
+    }
+
+    // --- STANDARD WEEK/MONTH INSIGHTS ---
+    if (validData.length < 4) return { icon: Info, color: "#009CD1", bg: "rgba(0,156,209,0.05)", borderColor: "rgba(0,156,209,0.15)", title: "Gathering Data", text: "We are still learning your habits. Check back in a few days for accurate predictions." };
+    
     const midPoint = Math.floor(validData.length / 2);
-    const firstHalfAvg = validData.slice(0, midPoint).reduce((sum, d) => sum + (period === 'day' ? d.power : d.energy), 0) / midPoint;
-    const secondHalfAvg = validData.slice(midPoint).reduce((sum, d) => sum + (period === 'day' ? d.power : d.energy), 0) / (validData.length - midPoint);
+    const firstHalfAvg = validData.slice(0, midPoint).reduce((sum, d) => sum + d.energy, 0) / midPoint;
+    const secondHalfAvg = validData.slice(midPoint).reduce((sum, d) => sum + d.energy, 0) / (validData.length - midPoint);
     const percentChange = firstHalfAvg > 0 ? ((secondHalfAvg - firstHalfAvg) / firstHalfAvg) * 100 : 0;
     const dailyAvgCost = summary.totalCost / actualSpanInDays;
-    const projectedImpact = Math.abs((secondHalfAvg - firstHalfAvg) * effectiveRate * (period === 'day' ? 1 : 30));
-    if (isOverPace && percentChange > 5) return { icon: TrendingUp, color: "text-[#E11D48]", bg: "bg-[#E11D48]/5 border-[#E11D48]/15", title: "Usage is High and Rising", text: `You are spending about ₱${dailyAvgCost.toFixed(0)} a day and will likely go over your ₱${budget.toLocaleString()} budget. Try turning off your AC or heavy appliances 1–2 hours earlier.` };
-    if (percentChange > 8) return { icon: TrendingUp, color: "text-[#F59E0B]", bg: "bg-[#F59E0B]/5 border-[#F59E0B]/15", title: "Your Bill is Going Up", text: `Your recent usage went up by ${percentChange.toFixed(0)}%. If this continues, expect to pay around ₱${projectedImpact.toFixed(0)} extra this month.` };
-    if (percentChange < -5) return { icon: TrendingDown, color: "text-[#79e381]", bg: "bg-[#79e381]/5 border-[#79e381]/20", title: "Great Job Saving!", text: `Your electricity use dropped by ${Math.abs(percentChange).toFixed(0)}%! At this rate, you are on track to save about ₱${projectedImpact.toFixed(0)} on your next bill.` };
-    return { icon: Minus, color: "text-[#009CD1]", bg: "bg-[#009CD1]/5 border-[#009CD1]/15", title: "Your Usage is Normal", text: `You are consistently spending about ₱${dailyAvgCost.toFixed(0)} a day. To save more, try adjusting your AC thermostat or refrigerator settings.` };
+    
+    const projectedImpact = Math.abs((secondHalfAvg - firstHalfAvg) * effectiveRate * 30);
+    
+    if (isOverPace && percentChange > 5) return { icon: TrendingUp, color: "#E11D48", bg: "rgba(225,29,72,0.05)", borderColor: "rgba(225,29,72,0.15)", title: "Usage is High and Rising", text: `You are spending about ₱${dailyAvgCost.toFixed(0)} a day and will likely go over your ₱${budget.toLocaleString()} budget. Try turning off your AC or heavy appliances 1–2 hours earlier.` };
+    if (percentChange > 8) return { icon: TrendingUp, color: "#F59E0B", bg: "rgba(245,158,11,0.05)", borderColor: "rgba(245,158,11,0.15)", title: "Your Bill is Going Up", text: `Your recent usage went up by ${percentChange.toFixed(0)}%. If this continues, expect to pay around ₱${projectedImpact.toFixed(0)} extra this month.` };
+    if (percentChange < -5) return { icon: TrendingDown, color: "#79e381", bg: "rgba(121,227,129,0.1)", borderColor: "rgba(121,227,129,0.2)", title: "Great Job Saving!", text: `Your electricity use dropped by ${Math.abs(percentChange).toFixed(0)}%! At this rate, you are on track to save about ₱${projectedImpact.toFixed(0)} on your next bill.` };
+    return { icon: Minus, color: "#009CD1", bg: "rgba(0,156,209,0.05)", borderColor: "rgba(0,156,209,0.15)", title: "Your Usage is Normal", text: `You are consistently spending about ₱${dailyAvgCost.toFixed(0)} a day. To save more, try adjusting your AC thermostat or refrigerator settings.` };
   };
+  
   const chartInsight = getChartInsight();
   const ChartInsightIcon = chartInsight.icon;
 
@@ -283,21 +415,27 @@ export function AnalyticsScreen() {
   return (
     <div className="relative min-h-screen font-sans pb-20" style={{ background: '#f0f9ff' }}>
 
-      {/* ── Ambient Background Circles (same as WelcomeScreen) ── */}
+      {/* ── Ambient Background Circles (From WelcomeScreen) ── */}
       <div className="pointer-events-none select-none fixed inset-0 z-0 overflow-hidden">
-        <div className="absolute -top-10 -left-10 w-72 h-72 rounded-full" style={{ background: '#009CD1', opacity: 0.3, filter: 'blur(50px)' }} />
-        <div className="absolute top-[40%] -right-16 w-80 h-80 rounded-full" style={{ background: '#79e381', opacity: 0.25, filter: 'blur(55px)' }} />
-        <div className="absolute -bottom-10 left-1/3 w-72 h-72 rounded-full" style={{ background: '#30bee1', opacity: 0.2, filter: 'blur(50px)' }} />
+        <div className="absolute -top-10 -left-10 w-72 h-72 rounded-full"
+          style={{ background: '#009CD1', opacity: 0.45, filter: 'blur(40px)' }} />
+        <div className="absolute top-16 -right-10 w-56 h-56 rounded-full"
+          style={{ background: '#79e381', opacity: 0.45, filter: 'blur(40px)' }} />
+        <div className="absolute top-[35%] -left-20 w-80 h-80 rounded-full"
+          style={{ background: '#009CD1', opacity: 0.35, filter: 'blur(45px)' }} />
+        <div className="absolute top-[55%] -right-10 w-72 h-72 rounded-full"
+          style={{ background: '#30bee1', opacity: 0.40, filter: 'blur(45px)' }} />
+        <div className="absolute -bottom-10 left-1/4 w-80 h-80 rounded-full"
+          style={{ background: '#79e381', opacity: 0.40, filter: 'blur(50px)' }} />
       </div>
 
       <div className="relative z-10 space-y-5 px-2 pt-2 pb-2">
 
         {/* ── Header ── */}
-        <div className="flex items-center justify-between px-1 pt-2">
+        <div className="flex items-center justify-between px-2 pt-2">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-widest text-[#009CD1]">SmartWatts</p>
-            <h1 className="text-2xl font-extrabold tracking-tight text-[#212529] leading-tight">Analytics</h1>
-            <p className="text-xs font-semibold text-[#212529]/50 mt-0.5">Usage insights and budget tracking</p>
+            <h1 className="text-4xl font-extrabold tracking-tight text-[#212529] leading-none">Analytics</h1>
+            <p className="text-sm font-semibold text-[#212529]/60 mt-1">Usage insights and budget tracking</p>
           </div>
           <div className="inline-flex items-center gap-2 rounded-full px-3 py-1.5" style={lightFrostStyle}>
             <span className="w-2 h-2 rounded-full bg-[#79e381] animate-pulse shadow-[0_0_8px_#79e381]" />
@@ -305,56 +443,35 @@ export function AnalyticsScreen() {
           </div>
         </div>
 
-        {/* ── Smart Monitoring Banner ── */}
-        {showBanner && (
-          <div className="relative rounded-[2rem] overflow-hidden"
-            style={{ background: 'linear-gradient(135deg, #79e381 0%, #009CD1 100%)', boxShadow: '0 8px 32px rgba(0,156,209,0.25)' }}>
-            <button
-              className="absolute top-3 right-3 w-7 h-7 flex items-center justify-center rounded-full bg-white/20 hover:bg-white/30 transition-colors"
-              onClick={() => { setShowBanner(false); localStorage.setItem('hideSmartWattsBanner', 'true'); }}
-            >
-              <X className="w-3.5 h-3.5 text-white" />
-            </button>
-            <div className="px-6 py-5">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2 mb-1">
-                <AlertCircle className="w-4 h-4 text-[#79e381]" /> Smart Monitoring
-              </h3>
-              <p className="text-xs text-white/70 font-medium leading-relaxed max-w-xs">
-                See your exact electricity consumption and estimated costs in real-time before your monthly bill arrives.
-              </p>
-            </div>
-          </div>
-        )}
-
         {/* ── Milestone / Gamification Banner ── */}
         {summary.totalKwh > 0 && (
-          <div className="rounded-[2rem] p-5 flex flex-col sm:flex-row items-start gap-4"
+          <div className="rounded-[1.5rem] p-5 flex flex-col sm:flex-row items-start gap-4 mt-2"
             style={{
               ...lightFrostStyle,
               borderColor: isOverPace ? 'rgba(225,29,72,0.2)' : 'rgba(121,227,129,0.3)',
               background: isOverPace ? 'rgba(225,29,72,0.05)' : 'rgba(121,227,129,0.08)',
             }}>
-            <div className={`p-3 rounded-2xl shrink-0 shadow-sm border-2 border-white ${theme.softBg}`}>
-              <Trophy className={`h-7 w-7 ${theme.iconColor}`} />
+            <div className="p-3 rounded-2xl shrink-0 shadow-sm border-2 border-white" style={{ background: theme.softBg }}>
+              <Trophy className="h-7 w-7" style={{ color: theme.iconColor }} />
             </div>
             <div>
-              <h3 className="font-black text-[#212529] text-lg tracking-tight">
+              <h3 className="font-extrabold text-[#212529] text-lg tracking-tight">
                 {isOverPace ? "You're tracking slightly over budget." : "You're right on track!"}
               </h3>
-              <p className="text-[#212529]/60 text-xs mt-1.5 leading-relaxed font-medium">
+              <p className="text-[#212529]/70 text-xs mt-1.5 leading-relaxed font-medium">
                 Over the last {Math.max(1, Math.round(actualSpanInDays))} days, you've spent{' '}
                 <strong className="text-[#212529]">₱{summary.totalCost.toFixed(0)}</strong>.
                 At this pace, you'll {isOverPace ? 'exceed' : 'stay under'} your ₱{budget.toLocaleString()} monthly limit.
               </p>
               <div className="flex flex-wrap gap-2 mt-3">
                 {!isOverPace && (
-                  <span className="inline-flex items-center rounded-full px-3 py-1 text-[10px] font-bold text-white uppercase tracking-widest"
+                  <span className="inline-flex items-center rounded-full px-3 py-1 text-[10px] font-bold text-white uppercase tracking-widest shadow-sm"
                     style={{ background: 'linear-gradient(135deg, #79e381, #009CD1)' }}>
                     🏆 Budget Master
                   </span>
                 )}
                 {insights.standbyCost < 150 && (
-                  <span className="inline-flex items-center rounded-full px-3 py-1 text-[10px] font-bold text-white uppercase tracking-widest"
+                  <span className="inline-flex items-center rounded-full px-3 py-1 text-[10px] font-bold text-white uppercase tracking-widest shadow-sm"
                     style={{ background: 'linear-gradient(135deg, #009CD1, #30bee1)' }}>
                     🔌 Standby Saver
                   </span>
@@ -381,7 +498,7 @@ export function AnalyticsScreen() {
                 : "Awaiting hardware data connection..."
             },
           ].map((card, i) => (
-            <div key={i} className="rounded-2xl p-5 flex flex-col gap-3" style={lightFrostStyle}>
+            <div key={i} className="rounded-2xl p-5 flex flex-col gap-3 transition-transform hover:-translate-y-0.5" style={lightFrostStyle}>
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-full flex items-center justify-center border-2 border-white"
                   style={{ background: card.iconBg, boxShadow: `0 0 16px ${card.glowColor}` }}>
@@ -389,73 +506,68 @@ export function AnalyticsScreen() {
                 </div>
                 <span className="text-xs font-bold text-[#212529]">{card.title}</span>
               </div>
-              <p className="text-xs text-[#212529]/60 leading-relaxed font-medium">{card.text}</p>
+              <p className="text-xs text-[#212529]/70 leading-relaxed font-medium">{card.text}</p>
             </div>
           ))}
         </div>
 
         {/* ── Primary Metrics ── */}
         <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
-
-          {/* Energy Used */}
-          <div className="rounded-2xl p-4 flex flex-col gap-2 bg-white border border-slate-100 shadow-sm">
-            <p className="text-[9px] font-bold uppercase tracking-widest text-[#212529]/40">Period Energy</p>
-            <p className="text-3xl font-black tracking-tight text-[#1e3a8a]">
+          <div className="rounded-2xl p-4 flex flex-col gap-2" style={lightFrostStyle}>
+            <p className="text-[9px] font-bold uppercase tracking-widest text-[#212529]/50">Period Energy</p>
+            <p className="text-3xl font-extrabold tracking-tight text-[#1e3a8a]">
               {summary.totalKwh.toFixed(1)}<span className="text-sm font-bold text-[#212529]/40 ml-1">kWh</span>
             </p>
-            <div className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 bg-[#009CD1]/5 border border-[#009CD1]/10">
+            <div className="flex items-center gap-1.5 rounded-xl px-3 py-1.5" style={{ background: 'rgba(0,156,209,0.05)', border: '1px solid rgba(0,156,209,0.1)' }}>
               <Tv className="w-3 h-3 text-[#009CD1]" />
-              <p className="text-[9px] font-bold text-[#212529]/50 uppercase tracking-widest">≈ {Math.round(summary.totalKwh * 10)} hrs TV</p>
+              <p className="text-[9px] font-bold text-[#212529]/60 uppercase tracking-widest">≈ {Math.round(summary.totalKwh * 10)} hrs TV</p>
             </div>
           </div>
 
-          {/* Budget Forecast — mirrors DashboardScreen budget card structure */}
-          <div className="col-span-2 lg:col-span-2 rounded-[2rem] relative overflow-hidden shadow-lg" style={theme.gradientStyle}>
+          <div className="col-span-2 lg:col-span-2 rounded-[1.5rem] relative overflow-hidden shadow-lg" style={{ ...theme.gradientStyle, border: '2px solid rgba(255,255,255,0.4)' }}>
             <div className="absolute top-0 right-0 p-4 opacity-10 pointer-events-none">
               <Zap className="h-24 w-24 text-white" />
             </div>
             <div className="relative z-10 px-6 pt-5 pb-5">
               <div className="flex items-center justify-between mb-1">
-                <p className="text-[9px] font-bold uppercase tracking-widest text-white/70">{forecastTitle}</p>
-                <span className="rounded-full px-2.5 py-0.5 text-[9px] font-bold text-white bg-white/20 uppercase tracking-widest">
+                <p className="text-[9px] font-bold uppercase tracking-widest text-white/80">{forecastTitle}</p>
+                <span className="rounded-full px-2.5 py-0.5 text-[9px] font-bold text-white bg-white/20 uppercase tracking-widest shadow-sm border border-white/20">
                   {theme.label}
                 </span>
               </div>
-              <p className="text-4xl font-black text-white tracking-tighter mb-1">
+              <p className="text-4xl font-extrabold text-white tracking-tighter mb-1 drop-shadow-sm">
                 ₱{isNaN(projectedPeriodBill) ? '0' : projectedPeriodBill.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                <span className="text-sm font-bold text-white/60 ml-2 tracking-normal">/ ₱{selectedPeriodBudget.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
+                <span className="text-sm font-bold text-white/70 ml-2 tracking-normal">/ ₱{selectedPeriodBudget.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
               </p>
-              <Progress value={budgetPercentCapped} className="h-2.5 bg-white/20 [&>div]:bg-white rounded-full mb-2" />
-              <p className="text-[9px] text-white/60 font-bold uppercase tracking-widest">₱{effectiveRate.toFixed(2)}/kWh · Meralco Rate</p>
+              <Progress value={budgetPercentCapped} className="h-2.5 bg-white/20 [&>div]:bg-white rounded-full mb-2 shadow-inner" />
+              <p className="text-[9px] text-white/70 font-bold uppercase tracking-widest">₱{effectiveRate.toFixed(2)}/kWh · Meralco Rate</p>
             </div>
           </div>
 
-          {/* Peak Demand */}
-          <div className="rounded-2xl p-4 flex flex-col gap-2 bg-white border border-slate-100 shadow-sm">
-            <p className="text-[9px] font-bold uppercase tracking-widest text-[#212529]/40">Max Power</p>
-            <p className="text-3xl font-black tracking-tight text-[#F59E0B]">
+          <div className="rounded-2xl p-4 flex flex-col gap-2" style={lightFrostStyle}>
+            <p className="text-[9px] font-bold uppercase tracking-widest text-[#212529]/50">Max Power</p>
+            <p className="text-3xl font-extrabold tracking-tight text-[#F59E0B]">
               {summary.peakDemand.toFixed(0)}<span className="text-sm font-bold text-[#212529]/40 ml-1">W</span>
             </p>
-            <div className="rounded-xl px-3 py-1.5 text-center bg-[#F59E0B]/5 border border-[#F59E0B]/10">
-              <p className="text-[9px] font-bold text-[#212529]/50 uppercase tracking-widest">Highest Reached</p>
+            <div className="rounded-xl px-3 py-1.5 text-center" style={{ background: 'rgba(245,158,11,0.05)', border: '1px solid rgba(245,158,11,0.1)' }}>
+              <p className="text-[9px] font-bold text-[#212529]/60 uppercase tracking-widest">Highest Reached</p>
             </div>
           </div>
         </div>
 
         {/* ── Period Tab Toggle ── */}
-        <div className="flex rounded-2xl p-1 gap-1"
-          style={{ border: '1px solid rgba(255,255,255,0.7)' }}>
-          {(['day', 'week', 'month'] as const).map((p) => (
+        <div className="flex rounded-2xl p-1 gap-1" style={lightFrostStyle}>
+          {(['week', 'month', 'year'] as const).map((p) => (
             <button
               key={p}
               onClick={() => setPeriod(p)}
               className="flex-1 py-2.5 text-xs font-bold uppercase tracking-widest rounded-xl transition-all duration-200"
               style={period === p
-                ? { background: 'linear-gradient(135deg, #009CD1, #79e381)', color: '#fff', boxShadow: '0 4px 14px rgba(0,156,209,0.25)' }
-                : { color: '#212529', opacity: 0.45 }
+                ? { background: 'linear-gradient(135deg, #009CD1, #79e381)', color: '#fff', boxShadow: '0 4px 14px rgba(0,156,209,0.25)', border: '1px solid rgba(255,255,255,0.4)' }
+                : { color: '#212529', opacity: 0.5 }
               }
             >
-              {p === 'day' ? 'Today' : p === 'week' ? '7 Days' : '30 Days'}
+              {p === 'week' ? '7 Days' : p === 'month' ? '30 Days' : 'Monthly'}
             </button>
           ))}
         </div>
@@ -464,26 +576,28 @@ export function AnalyticsScreen() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
 
           {/* Consumption Trend */}
-          <div className="rounded-[2rem] overflow-hidden lg:col-span-2 flex flex-col" style={lightFrostStyle}>
-            <div className="px-5 py-2 text-[10px] font-bold text-white uppercase tracking-widest text-center"
+          <div className="rounded-[1.5rem] overflow-hidden lg:col-span-2 flex flex-col" style={lightFrostStyle}>
+            <div className="px-5 py-2.5 text-[10px] font-bold text-white uppercase tracking-widest text-center border-b border-white/20"
               style={{ background: 'linear-gradient(135deg, #009CD1, #79e381)' }}>
               Consumption Trend
             </div>
-            <div className="px-5 pb-5 pt-4 flex flex-col flex-1">
-              {/* Insight callout */}
-              <div className={`mb-5 p-4 rounded-2xl border flex items-start gap-3 ${chartInsight.bg}`}>
-                <div className={`p-2 bg-white rounded-xl shrink-0 shadow-sm ${chartInsight.color}`}>
+            <div className="px-5 pb-5 pt-5 flex flex-col flex-1">
+              
+              {/* Dynamic Insight Banner */}
+              <div className="mb-5 p-4 rounded-2xl flex items-start gap-3 border" 
+                style={{ background: chartInsight.bg, borderColor: chartInsight.borderColor }}>
+                <div className="p-2 rounded-xl shrink-0 shadow-sm bg-white" style={{ color: chartInsight.color }}>
                   <ChartInsightIcon className="w-4 h-4" />
                 </div>
                 <div>
-                  <h4 className={`text-xs font-black tracking-tight ${chartInsight.color}`}>{chartInsight.title}</h4>
-                  <p className="text-[11px] text-[#212529]/60 mt-1 font-medium leading-relaxed">{chartInsight.text}</p>
+                  <h4 className="text-xs font-extrabold tracking-tight" style={{ color: chartInsight.color }}>{chartInsight.title}</h4>
+                  <p className="text-[11px] text-[#212529]/70 mt-1 font-medium leading-relaxed">{chartInsight.text}</p>
                 </div>
               </div>
 
               {loading ? (
                 <div className="flex justify-center items-center min-h-[240px]">
-                  <Loader2 className="animate-spin w-7 h-7" style={{ color: '#009CD1' }} />
+                  <Loader2 className="animate-spin w-7 h-7 text-[#009CD1]" />
                 </div>
               ) : (
                 <div className="min-h-[240px] flex-1">
@@ -495,16 +609,23 @@ export function AnalyticsScreen() {
                           <stop offset="100%" stopColor="#79e381" stopOpacity={0.7} />
                         </linearGradient>
                       </defs>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(0,0,0,0.04)" />
-                      <XAxis dataKey="time" tick={{ fontSize: 9, fill: '#212529', opacity: 0.4, fontWeight: 700 }} dy={10} minTickGap={20} tickLine={false} axisLine={false} />
-                      <YAxis tick={{ fontSize: 9, fill: '#212529', opacity: 0.4, fontWeight: 700 }} axisLine={false} tickLine={false} dx={-6} />
-                      <RechartsTooltip content={<CustomChartTooltip />} cursor={{ fill: 'rgba(0,156,209,0.03)' }} />
-                      <Legend iconType="circle" wrapperStyle={{ fontSize: '10px', fontWeight: 700, color: '#212529', opacity: 0.5, paddingTop: '16px' }} />
-                      <Bar yAxisId={0} dataKey={period === 'day' ? 'power' : 'energy'} fill="url(#barBrandGrad)" radius={[6, 6, 0, 0]} name={period === 'day' ? 'Power (W)' : 'Energy (kWh)'} maxBarSize={40} />
-                      <Line yAxisId={0} type="monotone" dataKey="trend" stroke="#F59E0B" strokeWidth={2} strokeDasharray="5 5" dot={false} name="Trend" />
-                      {period !== 'day' && summary.totalKwh > 0 && (
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(0,156,209,0.1)" />
+                      <XAxis dataKey="time" tick={{ fontSize: 9, fill: '#212529', opacity: 0.5, fontWeight: 700 }} dy={10} minTickGap={20} tickLine={false} axisLine={false} />
+                      <YAxis tick={{ fontSize: 9, fill: '#212529', opacity: 0.5, fontWeight: 700 }} axisLine={false} tickLine={false} dx={-6} />
+                      <RechartsTooltip content={<CustomChartTooltip />} cursor={{ fill: 'rgba(0,156,209,0.04)' }} />
+                      <Legend iconType="circle" wrapperStyle={{ fontSize: '10px', fontWeight: 700, color: '#212529', opacity: 0.6, paddingTop: '16px' }} />
+                      
+                      {period === 'year' && (
+                        <Bar yAxisId={0} dataKey="lastYearEnergy" fill="#cbd5e1" radius={[6, 6, 0, 0]} name="Last Year (kWh)" maxBarSize={40} />
+                      )}
+                      
+                      <Bar yAxisId={0} dataKey="energy" fill="url(#barBrandGrad)" radius={[6, 6, 0, 0]} name="This Year (kWh)" maxBarSize={40} />
+                      
+                      <Line yAxisId={0} type="monotone" dataKey="trend" stroke="#F59E0B" strokeWidth={2.5} strokeDasharray="5 5" dot={false} name="Trend" connectNulls />
+                      
+                      {summary.totalKwh > 0 && (
                         <ReferenceLine yAxisId={0} y={chartTargetReference} stroke="#E11D48" strokeWidth={1.5} strokeDasharray="3 3"
-                          label={{ position: 'insideTopLeft', value: 'Daily Target', fill: '#E11D48', fontSize: 9, fontWeight: 700 }} />
+                          label={{ position: 'insideTopLeft', value: period === 'year' ? 'Monthly Target' : 'Daily Target', fill: '#E11D48', fontSize: 9, fontWeight: 700 }} />
                       )}
                     </ComposedChart>
                   </ResponsiveContainer>
@@ -514,8 +635,8 @@ export function AnalyticsScreen() {
           </div>
 
           {/* Appliance Distribution */}
-          <div className="rounded-[2rem] overflow-hidden flex flex-col" style={lightFrostStyle}>
-            <div className="px-5 py-2 text-[10px] font-bold text-white uppercase tracking-widest text-center"
+          <div className="rounded-[1.5rem] overflow-hidden flex flex-col" style={lightFrostStyle}>
+            <div className="px-5 py-2.5 text-[10px] font-bold text-white uppercase tracking-widest text-center border-b border-white/20"
               style={{ background: 'linear-gradient(135deg, #009CD1, #79e381)' }}>
               Device Distribution
             </div>
@@ -531,15 +652,15 @@ export function AnalyticsScreen() {
                       </Pie>
                       <RechartsTooltip
                         formatter={(value: number) => [`${value.toFixed(1)} kWh`, 'Consumption']}
-                        contentStyle={{ borderRadius: '12px', border: '1px solid rgba(0,156,209,0.15)', fontSize: '11px', fontWeight: 700 }}
+                        contentStyle={{ borderRadius: '12px', border: '1px solid rgba(0,156,209,0.15)', fontSize: '11px', fontWeight: 700, background: 'rgba(255,255,255,0.97)' }}
                       />
                       <Legend layout="horizontal" verticalAlign="bottom" align="center" iconType="circle"
-                        wrapperStyle={{ fontSize: '10px', fontWeight: 700, color: '#212529', opacity: 0.5 }} />
+                        wrapperStyle={{ fontSize: '10px', fontWeight: 700, color: '#212529', opacity: 0.6 }} />
                     </PieChart>
                   </ResponsiveContainer>
                   <div className="absolute top-[45%] left-1/2 -translate-y-1/2 -translate-x-1/2 text-center pointer-events-none">
-                    <span className="text-lg font-black text-[#1e3a8a] block">Top</span>
-                    <span className="text-[9px] font-bold uppercase tracking-widest text-[#212529]/40">Devices</span>
+                    <span className="text-lg font-extrabold text-[#1e3a8a] block tracking-tight">Top</span>
+                    <span className="text-[9px] font-bold uppercase tracking-widest text-[#212529]/50">Devices</span>
                   </div>
                 </div>
               ) : (
@@ -548,7 +669,7 @@ export function AnalyticsScreen() {
                   <div className="p-3 bg-white rounded-xl shadow-sm mb-3 border border-slate-100">
                     <PieChartIcon className="w-5 h-5 text-[#009CD1]/40" />
                   </div>
-                  <p className="text-[9px] font-bold text-[#212529]/30 uppercase tracking-widest">No Active Devices</p>
+                  <p className="text-[9px] font-bold text-[#212529]/40 uppercase tracking-widest">No Active Devices</p>
                 </div>
               )}
             </div>
@@ -556,19 +677,18 @@ export function AnalyticsScreen() {
         </div>
 
         {/* ── Savings Explorer ── */}
-        <div className="rounded-[2rem] overflow-hidden"
+        <div className="rounded-[1.5rem] overflow-hidden mt-4"
           style={{ background: 'linear-gradient(135deg, #009CD1 0%, #79e381 100%)', boxShadow: '0 16px 48px rgba(0,156,209,0.25)', padding: '2px' }}>
-          <div className="rounded-[1.8rem] overflow-hidden" style={{ background: '#f0f9ff' }}>
+          <div className="rounded-[1.4rem] overflow-hidden" style={{ background: '#f0f9ff' }}>
 
-            {/* Strip header */}
-            <div className="px-5 py-2 text-[10px] font-bold text-white uppercase tracking-widest text-center"
+            <div className="px-5 py-2.5 text-[10px] font-bold text-white uppercase tracking-widest text-center"
               style={{ background: 'linear-gradient(135deg, #009CD1, #79e381)' }}>
               Savings Explorer
             </div>
 
-            <div className="px-5 py-5 grid grid-cols-1 lg:grid-cols-2 gap-6 items-center">
+            <div className="px-6 py-6 grid grid-cols-1 lg:grid-cols-2 gap-8 items-center">
               <div className="space-y-4">
-                <p className="text-xs font-semibold text-[#212529]/50 leading-relaxed">
+                <p className="text-xs font-semibold text-[#212529]/60 leading-relaxed">
                   Select an appliance and adjust the sliders to see how small daily habits translate to real monthly savings.
                 </p>
 
@@ -578,15 +698,15 @@ export function AnalyticsScreen() {
                     <span className="text-xs font-bold text-[#212529] flex items-center gap-2">
                       <Activity className="w-3.5 h-3.5 text-[#009CD1]" /> Reduce Usage
                     </span>
-                    <span className="text-[10px] font-black text-[#009CD1] bg-[#009CD1]/10 px-2 py-0.5 rounded-full">
+                    <span className="text-[10px] font-black text-[#009CD1] px-2.5 py-0.5 rounded-full" style={{ background: 'rgba(0,156,209,0.1)' }}>
                       {appReductionHrs} hrs/day
                     </span>
                   </div>
                   <select
                     value={selectedAppIndex}
                     onChange={(e) => setSelectedAppIndex(Number(e.target.value))}
-                    className="w-full p-2.5 border border-slate-200 rounded-xl text-xs font-bold text-[#212529] bg-white shadow-sm focus:outline-none focus:ring-2 transition-all"
-                    style={{ '--tw-ring-color': '#009CD1' } as any}
+                    className="w-full p-2.5 border rounded-xl text-xs font-bold text-[#212529] shadow-sm focus:outline-none focus:ring-2 transition-all"
+                    style={{ '--tw-ring-color': '#009CD1', background: 'rgba(255,255,255,0.8)', borderColor: 'rgba(0,156,209,0.2)' } as any}
                   >
                     {COMMON_APPLIANCES.map((app, idx) => (
                       <option key={idx} value={idx}>{app.name} (~{app.watts}W)</option>
@@ -605,7 +725,7 @@ export function AnalyticsScreen() {
                     <span className="text-xs font-bold text-[#212529] flex items-center gap-2">
                       <ZapOff className="w-3.5 h-3.5 text-[#79e381]" /> Unplug Idle Devices
                     </span>
-                    <span className="text-[10px] font-black text-[#79e381] bg-[#79e381]/10 px-2 py-0.5 rounded-full">
+                    <span className="text-[10px] font-black text-[#79e381] px-2.5 py-0.5 rounded-full" style={{ background: 'rgba(121,227,129,0.15)' }}>
                       {standbyReduction} W
                     </span>
                   </div>
@@ -618,22 +738,20 @@ export function AnalyticsScreen() {
                 </div>
               </div>
 
-              {/* Savings result — mirrors WelcomeScreen CTA card */}
-              <div className="flex flex-col items-center justify-center p-8 rounded-[2rem] text-center relative overflow-hidden"
-                style={{ background: 'linear-gradient(135deg, #009CD1 0%, #79e381 100%)', boxShadow: '0 8px 32px rgba(0,156,209,0.2)' }}>
-                <div className="absolute -top-6 -right-6 w-24 h-24 rounded-full opacity-20 blur-md"
+              {/* Savings result */}
+              <div className="flex flex-col items-center justify-center p-8 rounded-[1.5rem] text-center relative overflow-hidden h-full shadow-inner"
+                style={{ background: 'linear-gradient(135deg, rgba(0,156,209,0.1) 0%, rgba(121,227,129,0.1) 100%)', border: '1px solid rgba(121,227,129,0.2)' }}>
+                <div className="absolute -top-6 -right-6 w-32 h-32 rounded-full opacity-30 blur-xl"
                   style={{ background: 'radial-gradient(circle, #fff, transparent 70%)' }} />
-                <div className="relative z-10 p-6 rounded-2xl w-full"
-                  style={{ background: 'rgba(255,255,255,0.15)', backdropFilter: 'blur(12px)', border: '2px solid rgba(255,255,255,0.3)' }}>
-                  <p className="text-[9px] font-bold text-white/60 uppercase tracking-widest mb-2">Potential Monthly Savings</p>
-                  <p className="text-6xl font-black text-white tracking-tighter mb-4 drop-shadow-md">
-                    <span className="text-3xl align-top mr-0.5">+₱</span>{totalPotentialSavings.toFixed(0)}
+                
+                <p className="text-[10px] font-bold text-[#009CD1] uppercase tracking-widest mb-3 relative z-10">Potential Monthly Savings</p>
+                <p className="text-6xl font-black tracking-tighter mb-5 relative z-10" style={{ color: '#1e3a8a' }}>
+                  <span className="text-3xl align-top mr-0.5" style={{ color: '#79e381' }}>+₱</span>{totalPotentialSavings.toFixed(0)}
+                </p>
+                <div className="bg-white/80 backdrop-blur-md px-5 py-3 rounded-xl shadow-sm border border-white/50 relative z-10 w-full max-w-xs">
+                  <p className="text-xs text-[#212529]/70 font-bold leading-relaxed">
+                    {getPhEquivalents(totalPotentialSavings)}
                   </p>
-                  <div className="bg-white/90 px-4 py-2.5 rounded-xl shadow-sm">
-                    <p className="text-xs text-[#212529]/70 font-bold leading-relaxed">
-                      {getPhEquivalents(totalPotentialSavings)}
-                    </p>
-                  </div>
                 </div>
               </div>
             </div>
