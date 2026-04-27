@@ -199,7 +199,7 @@ export default function App() {
                     className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-xl transition-all font-bold ${
                       isActive
                         ? 'bg-gradient-to-r from-[#009cd1] to-[#79e381] text-white shadow-md'
-                        : 'text-[#64748B] hover:bg-slate-50 hover:text-[#0F172A]'
+                        : 'text-[#64748B] hover:text-[#009cd1]'
                     }`}
                   >
                     <Icon className={`h-5 w-5 ${isActive ? 'text-white' : ''}`} />
@@ -213,7 +213,7 @@ export default function App() {
 
         <div className="flex">
           {/* ── Desktop Sidebar ── */}
-          <aside className="hidden lg:flex flex-col w-64 bg-white border-r border-slate-100 min-h-screen sticky top-0">
+          <aside className="hidden lg:flex flex-col w-64 bg-white border-r border-slate-100 min-h-screen sticky top-0 z-10">
             <div className="p-6">
               
               {/* Premium Logo Section */}
@@ -242,7 +242,7 @@ export default function App() {
                       className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all font-bold ${
                         isActive
                           ? 'bg-gradient-to-r from-[#009cd1] to-[#79e381] text-white shadow-md shadow-[#009cd1]/20'
-                          : 'text-[#64748B] hover:bg-slate-50 hover:text-[#0F172A]'
+                          : 'text-[#64748B] hover:text-[#009cd1]'
                       }`}
                     >
                       <Icon className={`h-5 w-5 ${isActive ? 'text-white' : 'text-[#64748B]'}`} />

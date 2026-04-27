@@ -38,7 +38,7 @@ type Appliance = {
   pin: number;
   relay_status: 'on' | 'off';
   daily_energy?: number;
-  monthly_energy?: number; // Added to calculate Monthly Bill
+  monthly_energy?: number;
   createdAt: any;
 };
 
@@ -58,6 +58,12 @@ export function AppliancesScreen() {
   const [formData, setFormData] = useState({
     name: '', type: 'Other', targetCost: '50', auto_cutoff: false, pin: '0', claimCode: '',
   });
+
+  // ── Budget Limit Prompt State ──
+  const [budgetPromptAppliance, setBudgetPromptAppliance] = useState<Appliance | null>(null);
+  const [isBudgetPromptOpen, setIsBudgetPromptOpen] = useState(false);
+  // Track which appliances the user has already been warned about this session
+  const [warnedIds, setWarnedIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, user => setCurrentUser(user));
@@ -88,6 +94,69 @@ export function AppliancesScreen() {
     return () => unsub();
   }, [currentUser]);
 
+  // ── Watch for budget limit breaches when auto_cutoff is OFF ──
+  useEffect(() => {
+    appliances.forEach(appliance => {
+      if (appliance.auto_cutoff) return; // auto_cutoff handles it — skip
+      if (appliance.relay_status !== 'on') return; // only warn if running
+      if (warnedIds.has(appliance.id)) return; // already warned this session
+
+      const dailyKwh = appliance.daily_energy || 0;
+      const todayBill = dailyKwh * userRate;
+      const dailyLimit = appliance.target_daily_cost || 50;
+
+      if (todayBill >= dailyLimit) {
+        setBudgetPromptAppliance(appliance);
+        setIsBudgetPromptOpen(true);
+        setWarnedIds(prev => new Set(prev).add(appliance.id));
+      }
+    });
+  }, [appliances, userRate]);
+
+  // ── Budget Prompt: User chooses to cut off ──
+  const handleCutOffFromPrompt = async () => {
+    if (!currentUser || !budgetPromptAppliance) return;
+    try {
+      await updateDoc(doc(db, 'users', currentUser.uid, 'appliances', budgetPromptAppliance.id), {
+        relay_status: 'off',
+      });
+      await addDoc(collection(db, 'users', currentUser.uid, 'cutoff_logs'), {
+        appliance_name: budgetPromptAppliance.name,
+        reason: 'Cost threshold exceeded. Manually disconnected by user upon prompt.',
+        power_reading: budgetPromptAppliance.target_daily_cost,
+        read: false,
+        timestamp: serverTimestamp(),
+      });
+      await addDoc(collection(db, 'users', currentUser.uid, 'alerts'), {
+        type: 'budget_limit',
+        message: `${budgetPromptAppliance.name} has been turned off. The daily cost limit of ₱${budgetPromptAppliance.target_daily_cost.toFixed(2)} has been reached.`,
+        read: false,
+        timestamp: serverTimestamp(),
+      });
+      toast.success(`${budgetPromptAppliance.name} has been turned off.`, {
+        description: `Daily cost limit of ₱${budgetPromptAppliance.target_daily_cost.toFixed(2)} has been reached.`,
+      });
+    } catch {
+      toast.error('Failed to turn off appliance.', {
+        description: 'Please try again or turn it off manually.',
+      });
+    } finally {
+      setIsBudgetPromptOpen(false);
+      setBudgetPromptAppliance(null);
+    }
+  };
+
+  // ── Budget Prompt: User chooses to continue ──
+  const handleContinueFromPrompt = () => {
+    if (budgetPromptAppliance) {
+      toast.info(`${budgetPromptAppliance.name} will continue running.`, {
+        description: 'You can turn it off manually at any time from the Appliance Controls.',
+      });
+    }
+    setIsBudgetPromptOpen(false);
+    setBudgetPromptAppliance(null);
+  };
+
   const toggleExpanded = (id: string) => {
     setExpandedIds(prev => {
       const next = new Set(prev);
@@ -112,20 +181,24 @@ export function AppliancesScreen() {
     try {
       if (editingAppliance) {
         await updateDoc(doc(db, 'users', currentUser.uid, 'appliances', editingAppliance.id), dataToSave);
-        toast.success('Appliance updated');
+        toast.success('Appliance updated successfully.');
       } else {
         await addDoc(collection(db, 'users', currentUser.uid, 'appliances'), {
           ...dataToSave, relay_status: 'off', daily_energy: 0, monthly_energy: 0, createdAt: serverTimestamp(),
         });
-        toast.success('Appliance added');
+        toast.success('Appliance added successfully.');
         if (formData.claimCode.length === 6) {
           await setDoc(doc(db, 'provisioning', formData.claimCode), { userId: currentUser.uid, physicalPlugId: PHYSICAL_PLUG_ID });
-          toast.success(`Plug ${formData.claimCode} claimed!`);
+          toast.success(`Plug ${formData.claimCode} has been claimed.`);
         }
       }
       setIsAddDialogOpen(false);
       resetForm();
-    } catch { toast.error('Failed to save appliance'); }
+    } catch {
+      toast.error('Failed to save appliance.', {
+        description: 'Please check your connection and try again.',
+      });
+    }
   };
 
   const handleSelectAppliance = async (id: string) => {
@@ -137,14 +210,23 @@ export function AppliancesScreen() {
         toast.info('Plug unassigned.');
       } else {
         await setDoc(ref, { activeApplianceId: id, userId: currentUser.uid });
-        toast.success('Plug assigned.');
+        toast.success('Plug assigned successfully.');
       }
-    } catch { toast.error('Failed to assign plug.'); }
+    } catch {
+      toast.error('Failed to assign plug.', {
+        description: 'Please check your connection and try again.',
+      });
+    }
   };
 
   const handleToggleRelay = async (appliance: Appliance) => {
     if (!currentUser) return;
-    if (appliance.id !== activeApplianceId) { toast.error('Assign the plug to this appliance first.'); return; }
+    if (appliance.id !== activeApplianceId) {
+      toast.error('Plug not assigned.', {
+        description: 'Assign the plug to this appliance before controlling it.',
+      });
+      return;
+    }
     try {
       const newStatus = appliance.relay_status === 'on' ? 'off' : 'on';
       await updateDoc(doc(db, 'users', currentUser.uid, 'appliances', appliance.id), { relay_status: newStatus });
@@ -152,8 +234,12 @@ export function AppliancesScreen() {
         appliance_id: appliance.id, appliance_name: appliance.name,
         action: newStatus, source: 'user', timestamp: serverTimestamp(),
       });
-      toast.success(`${appliance.name} turned ${newStatus}`);
-    } catch { toast.error('Failed to control appliance'); }
+      toast.success(`${appliance.name} turned ${newStatus}.`);
+    } catch {
+      toast.error('Failed to control appliance.', {
+        description: 'Please check your connection and try again.',
+      });
+    }
   };
 
   const confirmDelete = async () => {
@@ -162,9 +248,15 @@ export function AppliancesScreen() {
       await setDoc(doc(db, 'plug_assignments', PHYSICAL_PLUG_ID), { activeApplianceId: null });
     try {
       await deleteDoc(doc(db, 'users', currentUser.uid, 'appliances', deletingApplianceId));
-      toast.success('Appliance deleted');
-    } catch { toast.error('Failed to delete'); }
-    finally { setIsDeleteDialogOpen(false); setDeletingApplianceId(null); }
+      toast.success('Appliance removed successfully.');
+    } catch {
+      toast.error('Failed to remove appliance.', {
+        description: 'Please check your connection and try again.',
+      });
+    } finally {
+      setIsDeleteDialogOpen(false);
+      setDeletingApplianceId(null);
+    }
   };
 
   const openEditDialog = (a: Appliance) => {
@@ -238,10 +330,9 @@ export function AppliancesScreen() {
                   <p className="text-sm font-extrabold text-[#212529]">Auto Cut-off</p>
                   <p className="text-[10px] text-[#212529]/50">Turn off when daily limit is reached</p>
                 </div>
-                {/* ── Auto Cutoff Switch (Turns Turquoise when active) ── */}
-                <Switch 
-                  checked={formData.auto_cutoff} 
-                  onCheckedChange={c => setFormData({ ...formData, auto_cutoff: c })} 
+                <Switch
+                  checked={formData.auto_cutoff}
+                  onCheckedChange={c => setFormData({ ...formData, auto_cutoff: c })}
                   className="data-[state=checked]:bg-[#009CD1]"
                 />
               </div>
@@ -251,7 +342,7 @@ export function AppliancesScreen() {
                 </Button>
                 <Button type="submit" className="flex-1 rounded-lg font-bold text-white border-none h-9 text-sm shadow-sm hover:opacity-90"
                   style={{ background: 'linear-gradient(135deg, #79e381, #009cd1)' }}>
-                  {editingAppliance ? 'Save' : 'Add'}
+                  {editingAppliance ? 'Save Changes' : 'Add Appliance'}
                 </Button>
               </div>
             </form>
@@ -267,33 +358,25 @@ export function AppliancesScreen() {
           <p className="text-[11px] text-[#212529]/50 mt-0.5">Add a device to start tracking daily cost.</p>
         </Card>
       ) : (
-        // ── 3-column grid for desktop, 2 for tablet, 1 for mobile ──
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {appliances.map(appliance => {
             const isActive = activeApplianceId === appliance.id;
             const isOn = appliance.relay_status === 'on';
             const isExpanded = expandedIds.has(appliance.id);
 
-            // Cost Calculations
             const dailyKwh = appliance.daily_energy || 0;
             const monthlyKwh = appliance.monthly_energy || 0;
-            
             const todayBill = dailyKwh * userRate;
             const monthlyBill = monthlyKwh * userRate;
-            
             const dailyLimit = appliance.target_daily_cost || 50;
             const billPct = Math.min((todayBill / dailyLimit) * 100, 100);
-            
             const isOver = todayBill >= dailyLimit;
             const isNear = billPct >= 80 && !isOver;
 
-            // Dynamic Styling based on Active State
             const cardBg = isActive ? 'linear-gradient(135deg, #009cd1, #79e381)' : '#ffffff';
             const textColorMain = isActive ? '#ffffff' : '#212529';
             const textColorSub = isActive ? 'rgba(255,255,255,0.7)' : 'rgba(33,37,41,0.5)';
             const borderStyle = isActive ? 'none' : '1px solid #f1f5f9';
-            
-            // Progress Bar Color based on limits
             const barColor = isOver ? '#E11D48' : isNear ? '#f59e0b' : isActive ? '#ffffff' : '#009CD1';
 
             return (
@@ -304,10 +387,7 @@ export function AppliancesScreen() {
               >
                 <div className="rounded-[10px] bg-white overflow-hidden" style={{ background: isActive ? 'transparent' : 'white' }}>
 
-                  {/* ── Collapsed row — name + today bill + toggle + chevron ── */}
                   <div className="flex items-center px-3 py-2.5 gap-2">
-
-                    {/* Chevron + name — tappable area to expand */}
                     <button
                       onClick={() => toggleExpanded(appliance.id)}
                       className="flex items-center gap-2 flex-1 min-w-0 text-left focus:outline-none"
@@ -320,7 +400,6 @@ export function AppliancesScreen() {
                       </div>
                     </button>
 
-                    {/* Today bill */}
                     <div className="text-right flex-shrink-0 mr-1">
                       <p className="text-[8px] font-bold uppercase tracking-widest leading-none mb-0.5" style={{ color: textColorSub }}>Today</p>
                       <p className="text-sm font-black leading-none" style={{ color: isOver && !isActive ? '#E11D48' : textColorMain }}>
@@ -328,7 +407,6 @@ export function AppliancesScreen() {
                       </p>
                     </div>
 
-                    {/* ── Card Switch (Turns Navy Blue when active to stand out) ── */}
                     <Switch
                       checked={isOn}
                       disabled={!isActive}
@@ -338,11 +416,9 @@ export function AppliancesScreen() {
                     />
                   </div>
 
-                  {/* ── Expanded panel ── */}
                   {isExpanded && (
                     <div className="px-3 pt-2 pb-3 flex flex-col gap-2" style={{ borderTop: `1px solid ${isActive ? 'rgba(255,255,255,0.2)' : '#f1f5f9'}` }}>
 
-                      {/* KPI: energy used today + daily limit + monthly bill */}
                       <div className="grid grid-cols-3 gap-1.5">
                         <div className="rounded-lg px-2 py-1.5" style={{ backgroundColor: isActive ? 'rgba(255,255,255,0.1)' : '#f8fafc', border: isActive ? 'none' : '1px solid #f1f5f9' }}>
                           <p className="text-[8px] font-bold uppercase tracking-widest" style={{ color: textColorSub }}>Used Today</p>
@@ -364,29 +440,25 @@ export function AppliancesScreen() {
                         </div>
                       </div>
 
-                      {/* Progress bar */}
                       <div className="flex flex-col gap-1 mt-1">
                         <div className="h-1 w-full rounded-full overflow-hidden" style={{ backgroundColor: isActive ? 'rgba(255,255,255,0.2)' : '#f1f5f9' }}>
-                          <div className="h-full rounded-full transition-all"
-                            style={{
-                              width: `${billPct}%`,
-                              background: barColor,
-                            }} />
+                          <div className="h-full rounded-full transition-all" style={{ width: `${billPct}%`, background: barColor }} />
                         </div>
                         <div className="flex justify-between items-center">
                           {appliance.auto_cutoff ? (
                             <p className="text-[8px] font-bold uppercase tracking-widest" style={{ color: isActive ? '#ffffff' : '#009CD1' }}>
                               Auto Cut-off Active
                             </p>
+                          ) : isOver ? (
+                            <p className="text-[8px] font-bold uppercase tracking-widest text-[#E11D48]">
+                              ⚠ Daily Limit Reached
+                            </p>
                           ) : <span />}
                           <p className="text-[9px] font-bold" style={{ color: textColorSub }}>{billPct.toFixed(0)}% used</p>
                         </div>
                       </div>
 
-                      {/* ── Action row ── */}
                       <div className="flex items-center gap-1.5 pt-1">
-
-                        {/* Assign / Unassign */}
                         <Button
                           onClick={() => handleSelectAppliance(appliance.id)}
                           className="flex-1 rounded-lg h-7 text-[10px] font-bold border-none transition-all"
@@ -401,7 +473,6 @@ export function AppliancesScreen() {
                           }
                         </Button>
 
-                        {/* Edit */}
                         <button
                           onClick={() => openEditDialog(appliance)}
                           className="h-7 w-7 flex items-center justify-center rounded-lg transition-colors"
@@ -410,7 +481,6 @@ export function AppliancesScreen() {
                           <Settings className="h-3 w-3" />
                         </button>
 
-                        {/* Delete */}
                         <button
                           onClick={() => { setDeletingApplianceId(appliance.id); setIsDeleteDialogOpen(true); }}
                           className="h-7 w-7 flex items-center justify-center rounded-lg transition-colors hover:bg-red-500 hover:text-white"
@@ -427,6 +497,60 @@ export function AppliancesScreen() {
           })}
         </div>
       )}
+
+      {/* ── Budget Limit Prompt Dialog ── */}
+      <Dialog open={isBudgetPromptOpen} onOpenChange={setIsBudgetPromptOpen}>
+        <DialogContent className="rounded-2xl max-w-sm border-none bg-white font-sans p-0 overflow-hidden">
+          {/* Gradient header — brand blue to green */}
+          <div className="px-6 py-5" style={{ background: 'linear-gradient(135deg, #009CD1 0%, #79e381 100%)' }}>
+            <div className="flex items-center gap-3 mb-1">
+              <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: 'rgba(255,255,255,0.2)', backdropFilter: 'blur(8px)' }}>
+                <AlertTriangle className="w-5 h-5 text-white" />
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-widest text-white/70">Budget Alert</p>
+                <h2 className="text-base font-black text-white leading-tight">Daily Limit Reached</h2>
+              </div>
+            </div>
+
+            {/* Cost pill */}
+            <div className="mt-3 inline-flex items-center gap-2 rounded-full px-3 py-1.5" style={{ background: 'rgba(255,255,255,0.2)', border: '1px solid rgba(255,255,255,0.3)' }}>
+              <Zap className="w-3 h-3 text-white" />
+              <span className="text-xs font-black text-white">
+                ₱{budgetPromptAppliance?.target_daily_cost?.toFixed(2)} daily limit
+              </span>
+            </div>
+          </div>
+
+          <div className="px-6 py-5 space-y-4">
+            <p className="text-sm font-medium text-[#212529]/70 leading-relaxed">
+              <strong className="text-[#212529] font-black">{budgetPromptAppliance?.name}</strong> has reached its daily cost limit. Auto cut-off is disabled for this appliance.
+            </p>
+
+            <p className="text-xs font-semibold text-[#212529]/50 leading-relaxed">
+              Would you like to turn it off now, or allow it to continue running?
+            </p>
+
+            <div className="flex flex-col gap-2 pt-1">
+              <Button
+                onClick={handleCutOffFromPrompt}
+                className="w-full h-10 rounded-xl font-bold text-white border-none text-sm shadow-sm hover:opacity-90 transition-opacity"
+                style={{ background: 'linear-gradient(135deg, #009CD1 0%, #79e381 100%)', boxShadow: '0 4px 14px rgba(0,156,209,0.3)' }}
+              >
+                <Zap className="mr-2 h-4 w-4" /> Turn Off Now
+              </Button>
+              <Button
+                onClick={handleContinueFromPrompt}
+                variant="outline"
+                className="w-full h-10 rounded-xl font-bold text-sm hover:bg-slate-50 transition-colors"
+                style={{ borderColor: 'rgba(0,156,209,0.2)', color: '#009CD1' }}
+              >
+                Continue Running
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* ── Delete Dialog ── */}
       <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>

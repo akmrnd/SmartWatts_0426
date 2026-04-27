@@ -231,8 +231,7 @@ export function WelcomeScreen({ onGetStarted }: WelcomeScreenProps) {
               <DialogTrigger asChild>
                 <button className="text-sm font-bold text-[#009CD1] hover:text-[#1e3a8a] transition-colors">Privacy Policy</button>
               </DialogTrigger>
-              <DialogContent className="sm:max-w-[425px] max-h-[80vh] overflow-y-auto rounded-2xl shadow-2xl"
-                style={lightFrostStyle}>
+              <DialogContent className="sm:max-w-[425px] max-h-[80vh] overflow-y-auto rounded-2xl shadow-2xl bg-white">
                 <DialogHeader>
                   <DialogTitle className="text-[#212529] text-xl font-bold tracking-tight">Privacy Policy</DialogTitle>
                   <DialogDescription className="text-[#009CD1] font-semibold">Effective Date: November 2025</DialogDescription>
@@ -253,8 +252,7 @@ export function WelcomeScreen({ onGetStarted }: WelcomeScreenProps) {
               <DialogTrigger asChild>
                 <button className="text-sm font-bold text-[#009CD1] hover:text-[#1e3a8a] transition-colors">Terms & Conditions</button>
               </DialogTrigger>
-              <DialogContent className="sm:max-w-[425px] max-h-[80vh] overflow-y-auto rounded-2xl shadow-2xl"
-                style={lightFrostStyle}>
+              <DialogContent className="sm:max-w-[425px] max-h-[80vh] overflow-y-auto rounded-2xl shadow-2xl bg-white">
                 <DialogHeader>
                   <DialogTitle className="text-[#212529] text-xl font-bold tracking-tight">Terms & Conditions</DialogTitle>
                   <DialogDescription className="text-[#009CD1] font-semibold">Please read carefully before using SmartWatts.</DialogDescription>

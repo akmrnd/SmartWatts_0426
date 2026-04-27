@@ -123,12 +123,16 @@ export function SettingsScreen({ onLogout }: SettingsScreenProps) {
         billingDay: parseInt(formData.billingDay) || 1,
         alertThresholdPct: parseInt(formData.alertThresholdPct) || 80,
       });
-      toast.success('Settings saved successfully');
+      toast.success('Settings updated.', {
+        description: 'Your profile changes have been saved successfully.',
+      });
       
       setProfile((prev: any) => ({ ...prev, ...formData }));
     } catch (error) {
       console.error('Failed to save settings:', error);
-      toast.error('Failed to save settings');
+      toast.error('Update failed.', {
+        description: 'Unable to save your settings. Please try again.',
+      });
     } finally {
       setLoading(false);
     }
@@ -137,10 +141,25 @@ export function SettingsScreen({ onLogout }: SettingsScreenProps) {
   const simulateAlert = async (type: string) => {
     if (!currentUser) return;
     
-    let message = "Test notification";
-    if (type === 'threshold_exceeded') message = "Power threshold exceeded (Simulated)! Check your AC.";
-    if (type === 'low_battery') message = "Battery critical: 15% remaining (Simulated).";
-    if (type === 'abnormal_consumption') message = "Unusual spike detected at 2:00 AM (Simulated).";
+    let message = "System notification issued.";
+    let toastTitle = "";
+    let toastDescription = "";
+
+    if (type === 'threshold_exceeded') {
+      message = "Power threshold exceeded. Immediate inspection of your AC unit is recommended.";
+      toastTitle = "Overload Alert Triggered.";
+      toastDescription = "Power threshold has been breached. The alert is now visible in your Alerts tab.";
+    }
+    if (type === 'low_battery') {
+      message = "Backup battery is critically low at 15%. Please recharge or replace immediately.";
+      toastTitle = "Low Battery Alert Triggered.";
+      toastDescription = "Battery level is at 15%. Immediate action is required to avoid system downtime.";
+    }
+    if (type === 'abnormal_consumption') {
+      message = "Abnormal power consumption detected at 2:00 AM. Please review your active appliances.";
+      toastTitle = "Abnormal Consumption Alert Triggered.";
+      toastDescription = "An unusual power spike has been logged. Review your active appliances in the Monitoring tab.";
+    }
 
     try {
       await addDoc(collection(db, 'users', currentUser.uid, 'alerts'), {
@@ -149,10 +168,14 @@ export function SettingsScreen({ onLogout }: SettingsScreenProps) {
         read: false,
         timestamp: serverTimestamp()
       });
-      toast.success(`Simulated ${type} alert sent!`);
+      toast.success(toastTitle, {
+        description: toastDescription,
+      });
     } catch (error) {
       console.error(error);
-      toast.error("Failed to send simulation.");
+      toast.error('Alert could not be dispatched.', {
+        description: 'A connection error occurred. Please check your network and try again.',
+      });
     }
   };
 
@@ -197,23 +220,27 @@ export function SettingsScreen({ onLogout }: SettingsScreenProps) {
     try {
       await addDoc(collection(db, 'users', currentUser.uid, 'cutoff_logs'), {
         appliance_name: isDemo ? `${appliance.name} (Demo)` : appliance.name,
-        reason: `Cost threshold exceeded (Simulated)`,
+        reason: `Cost threshold exceeded. Appliance automatically disconnected.`,
         power_reading: cost,
         read: false,
         timestamp: serverTimestamp()
       });
       
       await addDoc(collection(db, 'users', currentUser.uid, 'alerts'), {
-        type: 'threshold_exceeded',
-        message: `${isDemo ? appliance.name + ' (Demo)' : appliance.name} was automatically turned off. Cost threshold exceeded.`,
+        type: 'budget_limit',
+        message: `${isDemo ? appliance.name + ' (Demo)' : appliance.name} has been automatically disconnected. The assigned cost threshold has been exceeded.`,
         read: false,
         timestamp: serverTimestamp()
       });
       
-      toast.success(`Simulated cut-off for ${appliance.name} triggered!`);
+      toast.success(`${appliance.name} has been disconnected.`, {
+        description: `The assigned cost threshold of ₱${cost.toFixed(2)} has been exceeded. The appliance has been automatically cut off.`,
+      });
     } catch (error) {
       console.error(error);
-      toast.error("Failed to send simulation.");
+      toast.error(`Cut-off for ${appliance.name} failed.`, {
+        description: 'The automated disconnection could not be executed. Please check your connection and try again.',
+      });
     }
   };
 
@@ -267,7 +294,6 @@ export function SettingsScreen({ onLogout }: SettingsScreenProps) {
         <TabsContent value="account" className="space-y-3 mt-0">
           
           <Card className="border-none shadow-sm rounded-xl bg-white overflow-hidden">
-            {/* Added pb-2 to remove gap */}
             <CardHeader className="bg-slate-50/50 p-3 sm:p-4 pb-2 sm:pb-2">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#009cd1] to-[#79e381] flex items-center justify-center shadow-sm">
@@ -279,7 +305,6 @@ export function SettingsScreen({ onLogout }: SettingsScreenProps) {
                 </div>
               </div>
             </CardHeader>
-            {/* Added pt-0 to pull content snug against header */}
             <CardContent className="p-3 sm:p-4 pt-0 sm:pt-0">
               <form onSubmit={handleSaveProfile} className="space-y-2">
                 <div className="space-y-1">
@@ -345,22 +370,22 @@ export function SettingsScreen({ onLogout }: SettingsScreenProps) {
                 </div>
                 <div>
                   <CardTitle className="text-base font-extrabold text-[#78350f]">Defense Tools</CardTitle>
-                  <CardDescription className="text-[11px] font-medium text-[#92400e]">Simulate triggers and alerts</CardDescription>
+                  <CardDescription className="text-[11px] font-medium text-[#92400e]">Trigger test alerts and automated actions</CardDescription>
                 </div>
               </div>
             </CardHeader>
             <CardContent className="p-3 sm:p-4 pt-0 sm:pt-0 grid gap-2 md:grid-cols-2">
               <Button variant="outline" className="border-none h-10 text-xs rounded-lg justify-start bg-white hover:bg-orange-50 hover:text-orange-700 text-[#78350f] font-bold shadow-sm" onClick={() => simulateAlert('threshold_exceeded')}>
-                <Zap className="mr-2 h-4 w-4 text-orange-500" /> Simulate Overload
+                <Zap className="mr-2 h-4 w-4 text-orange-500" /> Trigger Overload Alert
               </Button>
               <Button variant="outline" className="border-none h-10 text-xs rounded-lg justify-start bg-white hover:bg-orange-50 hover:text-orange-700 text-[#78350f] font-bold shadow-sm" onClick={() => simulateAlert('low_battery')}>
-                <Battery className="mr-2 h-4 w-4 text-red-500" /> Simulate Low Battery
+                <Battery className="mr-2 h-4 w-4 text-red-500" /> Trigger Low Battery Alert
               </Button>
               <Button variant="outline" className="border-none h-10 text-xs rounded-lg justify-start bg-white hover:bg-orange-50 hover:text-orange-700 text-[#78350f] font-bold shadow-sm" onClick={() => simulateAlert('abnormal_consumption')}>
-                <AlertTriangle className="mr-2 h-4 w-4 text-yellow-500" /> Simulate Spike
+                <AlertTriangle className="mr-2 h-4 w-4 text-yellow-500" /> Trigger Consumption Alert
               </Button>
               <Button variant="outline" className="border-none h-10 text-xs rounded-lg justify-start bg-white hover:bg-red-50 hover:text-red-700 text-red-700 font-extrabold shadow-sm" onClick={simulateCutoff}>
-                <Zap className="mr-2 h-4 w-4 text-red-600" /> Trigger Cut-off
+                <Zap className="mr-2 h-4 w-4 text-red-600" /> Execute Cut-off
               </Button>
             </CardContent>
           </Card>
